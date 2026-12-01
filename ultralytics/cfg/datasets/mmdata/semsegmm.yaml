@@ -1,0 +1,16 @@
+path: /path/to/dataset
+train: images/train
+val: images/val
+test: images/test
+
+modality:
+  rgb: images
+  ir: images_ir
+
+modality_used: ["rgb", "ir"]
+Xch: 1
+ignore_index: 255
+
+names:
+  0: background
+  1: tree
