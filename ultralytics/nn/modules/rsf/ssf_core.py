@@ -323,7 +323,7 @@ class Channel_Align(nn.Module):
 class SAF(nn.Module):
     """Three-input Semantic-Aligned Fusion, without geometric warping/resizing."""
 
-    def __init__(self, inc, ouc):
+    def __init__(self, inc, ouc, *, use_projections=True):
         super().__init__()
         if not isinstance(inc, (list, tuple)) or len(inc) != 3:
             raise ValueError("SAF requires exactly three input channel counts")
@@ -331,9 +331,11 @@ class SAF(nn.Module):
         _positive_int(ouc, "SAF output channels")
         if ouc % 4:
             raise ValueError("SAF output channels must be a positive multiple of four")
-        self.conv_align1 = Conv(inc[0], ouc, 1)
-        self.conv_align2 = Conv(inc[1], ouc, 1)
-        self.conv_align3 = Conv(inc[2], ouc, 1)
+        if not use_projections and self.in_channels != (ouc,) * 3:
+            raise ValueError("SAF without projections requires all input widths to match the output width")
+        self.conv_align1 = Conv(inc[0], ouc, 1) if use_projections else nn.Identity()
+        self.conv_align2 = Conv(inc[1], ouc, 1) if use_projections else nn.Identity()
+        self.conv_align3 = Conv(inc[2], ouc, 1) if use_projections else nn.Identity()
         self.channel_spatial_align = nn.Sequential(
             Channel_Align(ouc * 3),
             nn.Conv2d(ouc * 3, ouc, 1),
@@ -344,7 +346,7 @@ class SAF(nn.Module):
         self.x1_param = nn.Parameter(torch.ones((1, ouc, 1, 1)) * 0.33)
         self.x2_param = nn.Parameter(torch.ones((1, ouc, 1, 1)) * 0.33)
         self.x3_param = nn.Parameter(torch.ones((1, ouc, 1, 1)) * 0.33)
-        self.conv_final = Conv(ouc, ouc, 1)
+        self.conv_final = Conv(ouc, ouc, 1) if use_projections else nn.Identity()
 
     def forward(self, x):
         if not isinstance(x, (list, tuple)) or len(x) != 3:

@@ -170,7 +170,13 @@ from ultralytics.nn.modules import (
 # Import all fusion modules from the dedicated fusion package to avoid missing symbols
 # and keep tasks.py decoupled from individual fusion module names.
 from ultralytics.nn.modules.fusion import *  # noqa: F401,F403
-from ultralytics.nn.modules.rsf import RGBSSFBlock, RSFIRAlign, SAFP2Fusion
+from ultralytics.nn.modules.rsf import (
+    RGBSSFBlock,
+    RSFIRAlign,
+    SAFP2Fusion,
+    SAFP2FusionDirect,
+    SAFP2FusionDirectAligned,
+)
 from ultralytics.utils import DEFAULT_CFG_DICT, DEFAULT_CFG_KEYS, LOGGER, YAML, colorstr, emojis
 from ultralytics.utils.checks import check_requirements, check_suffix, check_yaml
 from ultralytics.utils.loss import (
@@ -3396,6 +3402,16 @@ def parse_model(d, ch, verbose=True, dataset_config=None):
             input_channels = [ch[j] for j in f]
             c2 = sum(input_channels[:2])  # Preserve the width of the replaced Concat.
             args = [input_channels, c2, *args]
+        elif m in (SAFP2FusionDirect, SAFP2FusionDirectAligned):
+            aligned = m is SAFP2FusionDirectAligned
+            if not isinstance(f, (list, tuple)) or len(f) != 4 or len(args) != (3 if aligned else 0) or n != 1:
+                arg_spec = "[stride, max_offset_input, num_points]" if aligned else "[]"
+                raise ValueError(
+                    f"{m.__name__} at layer {i} expects [top-down, lateral, RGB P2, IR P2], repeats=1, args {arg_spec}"
+                )
+            input_channels = [ch[j] for j in f]
+            c2 = input_channels[0]
+            args = [input_channels, *args]
         elif m in base_modules:
             # 针对特定 C3k2 变体补齐缺省参数（需在装配 c1/c2 之前执行）
             args = _normalize_c3k2_args(m, args)
