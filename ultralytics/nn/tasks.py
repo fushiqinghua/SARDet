@@ -170,6 +170,7 @@ from ultralytics.nn.modules import (
 # Import all fusion modules from the dedicated fusion package to avoid missing symbols
 # and keep tasks.py decoupled from individual fusion module names.
 from ultralytics.nn.modules.fusion import *  # noqa: F401,F403
+from ultralytics.nn.modules.rsf import RGBSSFBlock, RSFIRAlign, SAFP2Fusion
 from ultralytics.utils import DEFAULT_CFG_DICT, DEFAULT_CFG_KEYS, LOGGER, YAML, colorstr, emojis
 from ultralytics.utils.checks import check_requirements, check_suffix, check_yaml
 from ultralytics.utils.loss import (
@@ -3372,6 +3373,29 @@ def parse_model(d, ch, verbose=True, dataset_config=None):
             c2 = input_channels
             m_instance = m(*args)
             m_created = True
+        elif m is RGBSSFBlock:
+            # Pass the scaled repeats to the internal SSF stack.
+            if not isinstance(f, int) or len(args) not in (3, 4):
+                raise ValueError(f"RGBSSFBlock at layer {i} expects one input and args [c2, kernels, groups, e?]")
+            rsf_c1 = c1 if (mm_input_source is not None and c1 is not None) else ch[f]
+            c2 = make_divisible(min(args[0], max_channels) * width, 8)
+            rsf_e = args[3] if len(args) == 4 else 0.5
+            args = [rsf_c1, c2, args[1], args[2], rsf_e, n]
+            n = 1
+        elif m is RSFIRAlign:
+            if not isinstance(f, (list, tuple)) or len(f) != 2 or len(args) != 3 or n != 1:
+                raise ValueError(f"RSFIRAlign at layer {i} expects two inputs, repeats=1, args [stride, max_offset_input, num_points]")
+            c2 = ch[f[1]]
+            args = [[ch[j] for j in f], *args]
+        elif m is SAFP2Fusion:
+            if not isinstance(f, (list, tuple)) or len(f) not in (3, 4) or len(args) > 1 or n != 1:
+                raise ValueError(
+                    f"{m.__name__} at layer {i} expects [top-down, lateral, shallow detail] "
+                    "with optional second detail input, repeats=1, args [] or [saf_channels]"
+                )
+            input_channels = [ch[j] for j in f]
+            c2 = sum(input_channels[:2])  # Preserve the width of the replaced Concat.
+            args = [input_channels, c2, *args]
         elif m in base_modules:
             # 针对特定 C3k2 变体补齐缺省参数（需在装配 c1/c2 之前执行）
             args = _normalize_c3k2_args(m, args)
