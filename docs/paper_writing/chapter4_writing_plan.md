@@ -1,6 +1,7 @@
 # 第4章 海上落水目标多模态检测方法研究——论文写作提纲与规划
 
-> 状态：章节结构与命名体系均已确认，待正式撰写；统一使用 SFCA-Det、SSFNet、RRFA、DD-SAF。
+> 状态：4.1 引言与 4.2 节首总体框架介绍初稿已归档；4.2.1–4.2.3 及后续各节继续撰写。统一使用 SFCA-Det、SSFNet、RRFA、DD-SAF。
+> 正文初稿：[chapter4_draft.md](chapter4_draft.md)。正文行文以已确认初稿为准；本轮同时保留图 4-1 及两处待核对引文的位置。
 > 作用：作为本章后续论文写作、素材整理及跨 session 交接的统一入口。
 > 实现基准：SARDet main 分支提交 [42f86b2](https://github.com/fushiqinghua/SARDet/commit/42f86b2b414cb8ceef83fe1d733547c892094ff9)。
 > 本文档仅为写作规划，不是正式论文正文，也不代表新增实验已经完成。
