@@ -1,6 +1,6 @@
 # 第4章 海上落水目标多模态检测方法研究
 
-> 初稿范围：4.1 引言、4.2 节首总体框架介绍。正文按本轮已确认版本归档；图 4-1 引用本目录下已有的总体框架图。4.1 中两处原引文的完整链接尚待核对，保留引用位置及文末编辑说明。
+> 初稿范围：4.1 引言、4.2 总体框架介绍及 4.2.1–4.2.3 核心方法。正文按已确认初稿归档；图 4-1—图 4-4 引用本目录下已有图件。引文核对与图文同步事项列于文末编辑说明，4.3 实验结果与分析和 4.4 本章小结尚待撰写。
 
 ## 4.1 引言
 
@@ -26,6 +26,405 @@
 
 为补充小目标在深层特征中易被削弱的细节信息，网络在 P3 层级的特征聚合位置设置双模态细节增强语义对齐融合模块 DD-SAF，并从两个骨干分支直接引入 P2 浅层特征。该模块首先利用 RRFA 对 P2 层级的红外特征进行对齐，再将其与同层可见光特征拼接并下采样至 P3 尺度，随后与 P3 多模态融合特征及高层上采样特征进行自适应融合，使浅层细节与高层语义共同参与检测特征的构建。增强后的 P3 特征进一步沿自底向上的路径参与多尺度聚合，最终形成 P3、P4 和 P5 三个尺度的检测特征，由检测头输出目标类别与边界框。
 
+### 4.2.1 双分支空间频率选择特征提取网络
+
+海上落水目标在图像中通常仅保留有限的轮廓与局部纹理，其特征提取既需要关注目标自身的细微结构，也需要结合周围海面环境建立判别依据。针对局部细节与大范围上下文难以兼顾的问题，本章设计选择性空间频率特征提取网络（Selective Spatial-Frequency Network，SSFNet），通过空间域的多结构通道选择与频率域的位置相关选择，构建内容自适应的特征表示。SSFNet 的单分支结构及核心单元如图 4-2 所示。
+
+![SSFNet 及其核心单元结构](./chapter4_figures/SFSNet.jpg)
+
+图 4-2 SSFNet 及其核心单元结构
+
+**（1）双分支骨干结构与特征流转**
+
+可见光与红外图像分别进入两个结构相同、参数独立的 SSFNet 分支。每个分支由卷积起始层和四个层级的特征提取阶段组成，在 P2、P3、P4 和 P5 层级输出相对于输入图像步长为 4、8、16 和 32 的特征，通道数依次为 128、256、384 和 384。两个分支采用一致的尺度组织方式，为后续同层特征对齐与融合提供兼容的输入，同时通过独立参数学习各自模态的特征表达。
+
+各阶段采用跨阶段部分连接结构组织 SSF Block。阶段输入首先经 $1\times1$ 卷积投影后沿通道划分为两部分，一部分保留为旁路特征，另一部分依次经过空间频率变换单元。初始两部分特征与各变换单元的输出共同沿通道拼接，再通过 $1\times1$ 卷积完成整合。该结构使不同处理深度的特征共同参与阶段输出，保留直接传递路径与逐级变换路径之间的信息联系。本章在 P2、P3 和 P4 阶段各设置一个变换单元，在 P5 阶段设置三个连续的变换单元。
+
+每个变换单元由空间频率选择、通道融合和卷积门控前馈变换组成。省略批次维，记其输入为 $X\in\mathbb{R}^{c\times h\times w}$。输入经批归一化后，先通过 $1\times1$ 卷积扩展至 $2c$ 个通道，再划分为两个形状均为 $c\times h\times w$ 的子特征 $X_s$ 与 $X_f$，分别进入空间分支与频率分支。两条分支在保持空间尺寸一致的条件下，从局部结构和全局依赖两个方面处理同一层级的特征。
+
+**（2）空间域多结构通道选择**
+
+空间分支采用空间通道选择单元（Spatial Channel Selection Unit，SCSU）提取不同方向与范围的结构信息。首先，将 $X_s$ 沿通道等分为 $X_s^{(3)}$ 与 $X_s^{(5)}$，分别输入基础卷积核尺寸为 $k=3$ 和 $k=5$ 的两个 SCSU。对于任一 SCSU，设置方形、水平条带和垂直条带三条并行深度卷积分支，其卷积核尺寸依次为 $k\times k$、$1\times(3k+2)$ 和 $(3k+2)\times1$。方形卷积聚合紧邻区域的局部结构，水平与垂直条带卷积沿对应方向扩展信息聚合范围；两组基础核配置进一步提供不同范围的结构响应。
+
+为使不同通道能够根据输入内容选择合适的结构响应，SCSU 对输入进行全局平均池化，通过 $1\times1$ 卷积生成三组通道权重，并沿卷积分支维度进行 Softmax 归一化。随后，利用这些权重对三条卷积分支的输出进行加权聚合：
+
+$$
+\begin{aligned}
+\boldsymbol{\alpha}_k
+&=
+\operatorname{Softmax}_{r}
+\left(
+\operatorname{Reshape}
+\left[
+W_k^{a}\operatorname{GAP}\left(X_s^{(k)}\right)
+\right]
+\right),\\
+S_k
+&=
+\operatorname{SiLU}
+\left[
+\operatorname{BN}
+\left(
+\sum_{r=1}^{3}
+\alpha_{k,r}\odot
+\mathcal{D}_{k,r}\left(X_s^{(k)}\right)
+\right)
+\right].
+\end{aligned}
+\tag{4-1}
+$$
+
+其中，$\mathcal{D}_{k,r}$ 表示对应的深度卷积，$W_k^{a}$ 表示生成选择权重的逐点卷积，$\operatorname{GAP}$ 为全局平均池化，$\odot$ 为按维度广播的逐元素乘法。权重张量 $\boldsymbol{\alpha}_k$ 的形状为 $3\times(c/2)\times1\times1$，同一通道的三个分支权重之和为 1，并在空间位置间共享。该选择方式使不同通道能够在方形与条带结构之间分配不同的响应比重，从而适应目标轮廓及周围纹理的方向和范围差异。
+
+两个 SCSU 的输出经通道拼接与逐点卷积整合，得到空间分支特征 $F_s=\Phi_s([S_3,S_5])\in\mathbb{R}^{c\times h\times w}$，其中 $[\cdot,\cdot]$ 表示通道拼接，$\Phi_s$ 为包含归一化与激活的 $1\times1$ 卷积投影。多结构响应的选择与整合，为后续特征融合保留不同范围的局部结构线索。
+
+**（3）频率域位置相关分量选择**
+
+频率分支采用频率分量选择单元（Frequency Component Selection Unit，FCSU），在频域内建立输入内容相关的选择机制，为局部卷积分支补充大范围信息。输入 $X_f$ 首先经过 $1\times1$ 卷积与 GELU 激活，将通道数扩展为 $D=2c$，得到特征 $U\in\mathbb{R}^{D\times h\times w}$。随后，对 $U$ 执行二维实数快速傅里叶变换，并将复数频谱的实部与虚部沿通道展开，形成可由实值卷积处理的频域表示。
+
+记二维实数傅里叶变换为 $\mathcal{F}_r$，实虚部展开操作为 $\mathcal{R}$，频域宽度为 $w_f=\lfloor w/2\rfloor+1$。展开后的频谱经批归一化和带残差的深度卷积编码，得到
+
+$$
+\begin{aligned}
+Z_0
+&=
+\operatorname{BN}
+\left(
+\mathcal{R}\left[\mathcal{F}_r(U)\right]
+\right),\\
+Z
+&=
+Z_0+\operatorname{DWConv}_{3\times3}(Z_0),
+\qquad
+Z\in\mathbb{R}^{2D\times h\times w_f}.
+\end{aligned}
+\tag{4-2}
+$$
+
+其中，$3\times3$ 深度卷积作用于频率网格，在保留已有频域响应的同时编码相邻频率位置之间的联系。随后，将 $Z$ 沿通道划分为 $G=4$ 组，每组具有 $2D/G$ 个通道，并分别通过独立的逐点卷积 $\Phi_g$ 映射至统一的 $2D$ 维候选频谱表示。各组均保留完整的频率网格，通过不同的通道映射学习多样的频域响应。
+
+为控制这些候选表示在不同频率位置的贡献，利用完整频域特征 $Z$ 生成 $G$ 个选择分数，记为 $\boldsymbol a=W_{\omega}Z$，其中 $W_{\omega}$ 为输出通道数为 $G$ 的 $1\times1$ 卷积。对于频率坐标 $(u,v)$，沿组维度归一化后进行加权聚合：
+
+$$
+\begin{aligned}
+\omega_g(u,v)
+&=
+\frac{\exp\left(a_g(u,v)\right)}
+{\displaystyle\sum_{j=1}^{G}
+\exp\left(a_j(u,v)\right)},\\
+\widetilde Z
+&=
+\operatorname{GELU}
+\left(
+\sum_{g=1}^{G}
+\omega_g\odot\Phi_g\left(Z^{(g)}\right)
+\right).
+\end{aligned}
+\tag{4-3}
+$$
+
+其中，$Z^{(g)}$ 为第 $g$ 组频域特征，$\omega_g\in\mathbb{R}^{1\times h\times w_f}$，其权重在候选表示的通道间共享。同一频率位置处，各组权重之和为 1；不同频率位置则可采用不同的组合比例。由此，频率选择与输入频谱内容相联系，使不同通道组的响应能够根据频率位置进行自适应组合。
+
+聚合结果经过实虚部重构与逆傅里叶变换返回空间域，与频率分支扩展后的输入 $U$ 残差相加，再通过逐点卷积和 GELU 激活压缩通道，得到
+
+$$
+F_f=
+\Phi_f
+\left(
+U+\mathcal{F}_r^{-1}
+\left[\mathcal{R}^{-1}(\widetilde Z)\right]
+\right),
+\qquad
+F_f\in\mathbb{R}^{c\times h\times w}.
+\tag{4-4}
+$$
+
+其中，$\mathcal{R}^{-1}$ 表示由实部与虚部重构复数频谱，$\mathcal{F}_r^{-1}$ 表示恢复至 $h\times w$ 尺寸的逆变换，$\Phi_f$ 为将 $D$ 个通道压缩为 $c$ 个通道的卷积与激活操作。由于频谱由整幅特征图的空间响应共同决定，频域选择经逆变换返回空间域后，能够为局部结构建模补充具有全局依赖的特征表达。
+
+**（4）空间频率融合与残差特征更新**
+
+空间分支输出 $F_s$ 与频率分支输出 $F_f$ 具有相同的通道数和空间尺寸。两者首先沿通道拼接并经过 GELU 激活，再利用通道注意力进行联合重标定。
+
+$$
+\begin{aligned}
+Q&=\operatorname{GELU}([F_s,F_f]),\\
+\boldsymbol a_c
+&=
+\sigma
+\left(
+W_{c2}\operatorname{ReLU}
+\left[W_{c1}\operatorname{GAP}(Q)\right]
+\right),\\
+\mathcal S\left(\operatorname{BN}_1(X)\right)
+&=
+W_p(\boldsymbol a_c\odot Q).
+\end{aligned}
+\tag{4-5}
+$$
+
+其中，$W_{c1}$ 和 $W_{c2}$ 分别完成 $2c\rightarrow c$ 与 $c\rightarrow2c$ 的通道映射，$\sigma$ 为 Sigmoid 函数，$W_p$ 将重标定后的特征投影至 $c$ 个通道，$\mathcal S$ 表示完整的空间频率选择与融合变换。通道重标定作用于两条分支的拼接特征，使局部结构响应与全局依赖响应根据当前输入联合调整，再通过通道投影形成统一表示。
+
+融合结果通过残差连接与输入结合，随后经卷积门控线性单元构成的前馈网络进一步处理。完整的特征更新写为
+
+$$
+\begin{aligned}
+T&=X+\boldsymbol\beta\odot
+\mathcal S\left(\operatorname{BN}_1(X)\right),\\
+Y&=T+\boldsymbol\gamma\odot
+\mathcal G\left(\operatorname{BN}_2(T)\right),
+\end{aligned}
+\tag{4-6}
+$$
+
+其中，$\boldsymbol\beta,\boldsymbol\gamma\in\mathbb{R}^{c\times1\times1}$ 为可学习的逐通道缩放系数，用于调节两次特征变换的更新幅度；$\mathcal G$ 表示卷积门控前馈变换。该变换将输入经逐点卷积分为两路，一路通过 $3\times3$ 深度卷积与 GELU 激活，另一路提供乘性门控，两路逐元素相乘后经逐点卷积恢复通道，并与前馈网络的输入残差相加。前馈网络在通道混合过程中进一步引入局部结构信息，与空间频率选择共同完成特征细化。
+
+通过各阶段的逐级处理，可见光与红外分支分别形成包含局部结构与全局依赖信息的多尺度表示。对应层级的特征进一步送入后续对齐与融合结构，为双模态目标判别和定位提供特征基础。
+
+### 4.2.2 可见光参考的多尺度残差特征对齐模块
+
+双分支特征提取能够分别建模可见光与红外图像中的目标信息，但图像级配准后的局部位置偏差仍可能传递至特征空间。当落水目标仅占据少量特征单元时，同位置融合容易将一侧的目标响应与另一侧的背景响应混合。为此，本章设计可见光参考的残差特征对齐模块（RGB-Referenced Residual Feature Alignment，RRFA），以可见光特征网格为固定参考，根据双模态交互信息预测有界采样偏移，对红外特征进行局部重采样。其结构如图 4-3 所示，依次包括交互特征构建、偏移与权重预测、多点采样及支持度归一化。
+
+![RRFA 模块结构](./chapter4_figures/RRFA.jpg)
+
+图 4-3 RRFA 模块结构
+
+**（1）可见光参考与双模态交互特征构建**
+
+对于任一特征层级，记可见光与红外特征分别为 $V,T\in\mathbb{R}^{C\times h\times w}$，其中省略批次维。RRFA 保持可见光特征的空间网格固定，在每个参考位置 $\boldsymbol p=(x,y)$ 周围确定红外特征的采样位置，使输出的红外特征与可见光参考网格具有一致的空间尺寸和坐标组织。这里的残差以图像级配准后的同位置对应关系为基准，表示进一步学习的局部采样偏移。
+
+偏移预测需要同时利用两种模态的原始响应及其交互关系。首先，在每个空间位置沿通道维对特征进行 $L_2$ 归一化，得到 $\bar V$ 与 $\bar T$；随后，将原始特征、归一化特征的绝对差以及逐元素乘积沿通道拼接，构造交互特征：
+
+$$
+\begin{aligned}
+\bar V(\boldsymbol p)
+&=
+\frac{V(\boldsymbol p)}
+{\max\left(\|V(\boldsymbol p)\|_2,\varepsilon\right)},\\
+\bar T(\boldsymbol p)
+&=
+\frac{T(\boldsymbol p)}
+{\max\left(\|T(\boldsymbol p)\|_2,\varepsilon\right)},\\
+Z
+&=
+\operatorname{Concat}
+\left[
+V,\ T,\ |\bar V-\bar T|,\ \bar V\odot\bar T
+\right].
+\end{aligned}
+\tag{4-7}
+$$
+
+其中，$\varepsilon$ 为保证数值稳定的正数，$\odot$ 表示逐元素乘法，$Z\in\mathbb{R}^{4C\times h\times w}$。原始特征保留两种模态的幅值与语义信息，归一化差异项和乘积项分别补充相对响应差异与共同响应线索。通道归一化降低整体响应幅值差异对上述比较的直接影响，使预测网络能够综合利用模态自身信息与交互信息判断局部采样关系。交互特征依次经过 $1\times1$ 和 $3\times3$ 卷积，两层均结合批归一化与 SiLU 激活，得到通道数为 64 的共享表征 $E$。
+
+**（2）有界残差偏移与采样权重预测**
+
+基于共享表征 $E$，分别设置 $3\times3$ 卷积偏移头和 $1\times1$ 卷积权重头。偏移头输出 $2N$ 个通道，重排后得到每个参考位置的 $N$ 个二维偏移预测；权重头输出 $N$ 个通道，用于确定不同采样点的贡献。本章采用 $N=9$，使每个参考位置能够从红外局部邻域的多个候选位置聚合信息。
+
+记第 $k$ 个采样点的原始偏移预测为 $\boldsymbol o_k(\boldsymbol p)$，权重分数为 $l_k(\boldsymbol p)$，当前特征层相对于网络输入图像的步长为 $s$。为将采样限制在局部残余偏移范围内，以网络输入图像像素为单位设置单轴偏移上限 $D_{\max}$，通过双曲正切函数约束预测结果，并沿采样点维度归一化权重：
+
+$$
+\begin{aligned}
+\boldsymbol\Delta_k(\boldsymbol p)
+&=
+\frac{D_{\max}}{s}
+\tanh\left(
+\boldsymbol o_k(\boldsymbol p)+\boldsymbol b_k
+\right),\\
+a_k(\boldsymbol p)
+&=
+\frac{\exp\left(l_k(\boldsymbol p)\right)}
+{\displaystyle\sum_{j=1}^{N}
+\exp\left(l_j(\boldsymbol p)\right)},
+\qquad k=1,\ldots,N.
+\end{aligned}
+\tag{4-8}
+$$
+
+其中，$\boldsymbol b_k$ 为固定的二维初始化偏置。偏移的横、纵分量均满足 $|\Delta_{k,x}|,|\Delta_{k,y}|\le D_{\max}/s$，单位为当前层的特征像素。按步长换算偏移上限，使不同层级的局部修正范围能够在同一输入图像尺度下定义。采样权重满足 $a_k\ge0$ 且 $\sum_k a_k=1$，随空间位置变化，并与二维偏移一起在特征通道间共享，使同一位置的各通道采用一致的空间采样方式。
+
+初始化时，偏移预测头的参数置零，固定偏置使九个采样点呈中心及周围八点的对称分布，初始偏移的各坐标分量取 $0$ 或 $\pm0.25D_{\max}/s$。权重头将中心点的初始分数设为 10，其余设为 0，使中心采样点在初始聚合中占主要比重。该设置使训练初期的输出接近原始红外特征，同时为不同采样点提供具有差异的起始位置，随后通过检测任务学习各点的偏移与贡献。
+
+**（3）多点双线性重采样与支持度归一化**
+
+对于可见光参考位置 $\boldsymbol p$，第 $k$ 个采样点读取红外源位置 $\boldsymbol p+\boldsymbol\Delta_k(\boldsymbol p)$ 处的响应，并将聚合结果写入参考位置 $\boldsymbol p$。由于预测坐标通常为非整数，采用双线性插值从相邻整数网格点获得采样特征。
+
+记双线性采样算子为 $\mathcal B$，网格外采用零填充，则采样响应及其有效支持可写为
+
+$$
+\begin{aligned}
+Q_k(\boldsymbol p)
+&=
+\mathcal B
+\left(
+T,\boldsymbol p+\boldsymbol\Delta_k(\boldsymbol p)
+\right),\\
+m_k(\boldsymbol p)
+&=
+\mathcal B
+\left(
+\mathbf 1,\boldsymbol p+\boldsymbol\Delta_k(\boldsymbol p)
+\right).
+\end{aligned}
+\tag{4-9}
+$$
+
+其中，$\mathbf1\in\mathbb{R}^{1\times h\times w}$ 为当前红外特征网格上的常数 1 图，$Q_k(\boldsymbol p)\in\mathbb{R}^{C}$，$m_k(\boldsymbol p)\in[0,1]$。使用相同坐标对常数 1 图进行插值，可以得到该采样点落在特征网格内部的插值权重总量。当插值邻域完全位于边界内时，$m_k=1$；部分邻域越过边界时，$m_k$ 相应减小。
+
+随后，依据预测的采样权重，对红外采样响应和有效支持分别进行聚合：
+
+$$
+\begin{aligned}
+R(\boldsymbol p)
+&=
+\sum_{k=1}^{N}
+a_k(\boldsymbol p)Q_k(\boldsymbol p),\\
+S(\boldsymbol p)
+&=
+\sum_{k=1}^{N}
+a_k(\boldsymbol p)m_k(\boldsymbol p).
+\end{aligned}
+\tag{4-10}
+$$
+
+其中，$R(\boldsymbol p)$ 为加权红外响应，$S(\boldsymbol p)$ 为有效采样支持度。特征图边缘附近的采样可能同时包含有效响应与边界外的零填充值，使直接聚合后的幅值受到边界覆盖程度影响。为补偿这种响应稀释，利用同一组采样坐标和权重得到的支持度对聚合结果进行归一化：
+
+$$
+\widetilde T(\boldsymbol p)
+=
+\begin{cases}
+\dfrac{R(\boldsymbol p)}
+{\max\left(S(\boldsymbol p),\varepsilon\right)},
+& S(\boldsymbol p)>\varepsilon,\\[6pt]
+\boldsymbol 0,
+& S(\boldsymbol p)\le\varepsilon.
+\end{cases}
+\tag{4-11}
+$$
+
+上述归一化用于补偿边界零填充引起的幅值衰减。例如，当有效网格内的红外特征恒为 $\boldsymbol t_0$ 时，有 $R(\boldsymbol p)=S(\boldsymbol p)\boldsymbol t_0$，因而在 $S(\boldsymbol p)>\varepsilon$ 时仍可恢复 $\boldsymbol t_0$。当前支持度由特征网格边界内的插值覆盖确定，用于处理局部重采样的边界效应。最终输出 $\widetilde T\in\mathbb{R}^{C\times h\times w}$，其通道数与空间尺寸均与输入红外特征一致。
+
+**（4）多尺度接入与任务驱动学习**
+
+RRFA 分别设置在 P3、P4 和 P5 骨干输出的侧向融合支路中，并在 DD-SAF 内部用于 P2 浅层特征的对齐。各尺度独立学习参数，以适应不同分辨率和语义层级的特征表达。本章统一设置 $D_{\max}=8$，其单位为网络输入图像像素，对应的多尺度偏移范围如表 4-1 所示。
+
+表 4-1 RRFA 的多尺度接入与偏移范围
+
+| 特征层级 | 相对输入步长 $s$ | 单轴偏移上限 $D_{\max}/s$（特征像素） | 接入位置 |
+| --- | ---: | ---: | --- |
+| P2 | 4 | 2.00 | DD-SAF 内部双模态浅层细节融合前 |
+| P3 | 8 | 1.00 | 同尺度双模态融合前 |
+| P4 | 16 | 0.50 | 同尺度双模态融合前 |
+| P5 | 32 | 0.25 | 同尺度双模态融合前 |
+
+完成对齐后，P3、P4 和 P5 层级的红外特征与同层可见光特征进行通道拼接，再通过特征整合得到多模态融合表示。P2 层级的对齐结果则进入双模态浅层细节支路，参与下一节所述的细节增强与跨尺度聚合。RRFA 在各条支路中输出对齐后的红外特征，使后续融合建立在统一的可见光参考网格上。
+
+模块中的偏移预测、权重生成与双线性重采样共同参与检测网络的端到端训练，相关参数由下游检测损失联合优化。通过将采样位置与采样贡献均设为输入内容相关的可学习变量，RRFA 在有限局部范围内调整红外信息的读取方式，形成服务于目标分类与定位的跨模态特征空间对应。
+
+### 4.2.3 双模态细节增强语义对齐融合模块
+
+跨模态对齐为同尺度可见光与红外特征的融合建立了空间对应，但浅层细节在跨尺度传递中的利用仍需进一步加强。P2 特征保留了较丰富的局部轮廓与定位线索，高层特征则提供较强的语义信息，如何使二者在融合过程中形成互补，是构建小目标检测特征的重要环节。为此，本章设计双模态细节增强语义对齐融合模块（Dual-modal Detail-enhanced Semantic-Aligned Fusion，DD-SAF），在 P3 层级建立双模态浅层细节支路，并通过联合通道重标定与逐位置加权，协调浅层细节、同层融合特征及高层语义的贡献。模块结构如图 4-4 所示。
+
+![DD-SAF 模块结构](./chapter4_figures/DD-SAF.jpg)
+
+图 4-4 DD-SAF 模块结构
+
+**（1）双模态浅层细节支路构建**
+
+DD-SAF 设置在颈部网络自顶向下路径的 P3 聚合位置，接收四路输入：由 P4 颈部特征上采样得到的高层特征 $U_3$、P3 层级经过跨模态对齐与融合得到的侧向特征 $F_{\mathrm{fused}}^{3}$，以及可见光与红外骨干输出的 P2 特征 $V_2$ 和 $T_2$。记 P3 特征的空间尺寸为 $h\times w$，则 $U_3,F_{\mathrm{fused}}^{3}\in\mathbb{R}^{C\times h\times w}$，$V_2,T_2\in\mathbb{R}^{C_2\times2h\times2w}$。本章配置中，$C=512$，$C_2=128$，下文均省略批次维。
+
+考虑到浅层特征同样可能存在跨模态残余错位，首先采用上一节介绍的 RRFA，以可见光 P2 特征为参考，对红外 P2 特征进行对齐。随后，将两种模态的浅层特征沿通道拼接，通过步长为 2 的卷积投影得到 P3 尺度的细节特征：
+
+$$
+\begin{aligned}
+\widetilde T_2
+&=
+\operatorname{RRFA}_2(V_2,T_2),\\
+D_3
+&=
+\Phi_{\downarrow2}
+\left(
+\operatorname{Concat}[V_2,\widetilde T_2]
+\right).
+\end{aligned}
+\tag{4-12}
+$$
+
+其中，$\operatorname{RRFA}_2$ 表示 P2 层级的独立对齐实例，$\Phi_{\downarrow2}$ 由 $3\times3$、步长为 2 的卷积及批归一化、SiLU 激活组成，将拼接后的 256 通道特征映射为 512 通道，并将空间尺寸由 $2h\times2w$ 调整至 $h\times w$。该过程在一次卷积投影中完成浅层双模态信息整合、空间下采样与通道扩展，使 P2 特征通过直接支路参与 P3 层级的融合。
+
+由此得到三路尺寸一致的聚合输入，分别记为 $X_1=U_3$、$X_2=F_{\mathrm{fused}}^{3}$ 和 $X_3=D_3$，均属于 $\mathbb{R}^{C\times h\times w}$。其中，高层上采样特征提供语义信息，同层融合特征保留当前尺度的多模态响应，细节支路则补充来自浅层的结构与定位线索。三路特征在统一尺度下共同参与后续权重预测与聚合。
+
+**（2）三路特征的联合通道重标定**
+
+完成尺度与通道统一后，不同来源特征仍具有不同的语义层次与响应分布。为根据三路特征的共同内容调节通道贡献，首先将其沿通道拼接，得到联合特征 $X_c$。随后，分别采用全局平均池化与全局最大池化提取通道统计，两种统计通过共享的多层感知机映射后相加，再经 Sigmoid 函数生成通道权重：
+
+$$
+\begin{aligned}
+X_c&=\operatorname{Concat}[X_1,X_2,X_3],\\
+\boldsymbol a_c
+&=
+\sigma
+\left(
+\mathcal M\bigl(\operatorname{GAP}(X_c)\bigr)
++
+\mathcal M\bigl(\operatorname{GMP}(X_c)\bigr)
+\right),\\
+X_a&=\boldsymbol a_c\odot X_c.
+\end{aligned}
+\tag{4-13}
+$$
+
+其中，$X_c,X_a\in\mathbb{R}^{3C\times h\times w}$，$\operatorname{GAP}$ 和 $\operatorname{GMP}$ 分别表示全局平均池化与全局最大池化，$\sigma$ 为 Sigmoid 函数，$\odot$ 表示按维度广播的逐元素乘法。共享映射 $\mathcal M$ 由两层逐点卷积及其间的 ReLU 激活构成，通道变换依次为 $3C\rightarrow3C/4\rightarrow3C$。生成的通道权重 $\boldsymbol a_c\in\mathbb{R}^{3C\times1\times1}$ 在空间位置间共享。
+
+通道重标定作用于三路拼接特征，使浅层细节的利用结合高层语义与同层特征响应；经过重标定的 $X_a$ 作为后续局部权重预测的联合表征，进一步建立不同来源特征之间的联系。
+
+**（3）逐位置、逐通道融合权重生成**
+
+为使融合过程能够适应不同空间位置的特征差异，在 $X_a$ 上构建局部权重预测分支。首先，利用 $1\times1$ 卷积将通道数由 $3C$ 压缩为 $C$，整合三路特征的通道信息；随后，通过 $3\times3$ 分组卷积结合邻域响应；最后，将通道数扩展回 $3C$，生成与三路输入分别对应的融合权重：
+
+$$
+\begin{aligned}
+\mathcal W
+&=
+\sigma
+\left(
+\Phi_o
+\left[
+\mathcal G_{3\times3,g}
+\left(\Phi_i(X_a)\right)
+\right]
+\right),\\
+(W_1,W_2,W_3)
+&=
+\operatorname{Split}_{C}(\mathcal W).
+\end{aligned}
+\tag{4-14}
+$$
+
+其中，$\Phi_i$ 为完成 $3C\rightarrow C$ 映射的逐点卷积，$\mathcal G_{3\times3,g}$ 为保持通道数和空间尺寸的分组卷积，组数设置为 $g=C/4$，即每组包含 4 个通道；$\Phi_o$ 由完成 $C\rightarrow3C$ 映射的逐点卷积、批归一化和 SiLU 激活组成。$\operatorname{Split}_{C}$ 表示沿通道维划分为三组，每组包含 $C$ 个通道，因而 $W_i\in\mathbb{R}^{C\times h\times w}$。
+
+这些权重同时依赖当前输入的通道响应与局部空间内容，使三路特征在不同通道、不同位置获得各自的调节系数。高层语义、同层响应和浅层细节共同参与权重生成，为细节信息的引入提供联合上下文。通过这种逐位置、逐通道的选择，各来源特征能够根据当前内容调整对融合结果的贡献。
+
+**（4）三路自适应聚合与检测特征输出**
+
+生成的融合权重分别作用于三路原始输入，并结合各分支的可学习通道系数完成聚合。
+
+$$
+Y=
+\sum_{i=1}^{3}
+\boldsymbol\lambda_i
+\odot W_i
+\odot X_i,
+\qquad
+Y\in\mathbb{R}^{C\times h\times w}.
+\tag{4-15}
+$$
+
+其中，$\boldsymbol\lambda_i\in[-1,1]^{C\times1\times1}$ 为各分支独立学习的逐通道参数，在空间维度上广播，初始值统一设置为 0.33，并在每次前向计算前按元素投影至 $[-1,1]$ 区间。该系数在不同输入样本之间共享，用于学习分支的通道缩放关系；$W_i$ 则随当前输入变化，提供空间位置与通道相关的动态调节。二者共同确定三路特征的融合贡献，并随检测网络联合优化。
+
+如图 4-4 所示，$U_3$、$F_{\mathrm{fused}}^{3}$ 和 $D_3$ 各保留一条直接到达加权节点的路径。通道重标定后的联合表征 $X_a$ 用于预测融合权重，最终由这些权重对三路原始输入进行选择性聚合。
+
+聚合输出 $Y$ 保持 512 个通道及 P3 层级的空间尺寸，随后输入模块外部的 C3k2，将通道整合为 256 后形成 P3 检测特征。该特征进一步沿颈部自底向上的路径参与 P4 和 P5 层级的聚合，使双模态浅层信息共同参与三尺度检测特征的构建。
+
 ---
 
 ### 引文核对说明（非论文正文）
@@ -35,3 +434,7 @@
 [^intro-sea-challenges]: 待核对原引文：无人机海上观测中的弱小目标、局部遮挡及复杂海面背景。原对话引文的完整论文题名和链接尚未恢复。
 
 [^intro-modal-complementarity]: 待核对原引文：可见光与红外图像在外观纹理、目标轮廓及背景响应方面的互补性。原对话引文的完整论文题名和链接尚未恢复。
+
+### 图文核对说明（非论文正文）
+
+图 4-2 现有简图省略了频率分支进入 FCSU 前的通道扩展，以及 SSF Block 中初始特征和中间输出的完整拼接关系。正文已按实际实现写清这两处；图件定稿时需同步补齐相关连接与维度标注。图件沿用仓库中的 `SFSNet.jpg` 文件名，论文模块名称统一为 SSFNet。
